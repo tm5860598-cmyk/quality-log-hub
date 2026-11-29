@@ -37,7 +37,7 @@ type Draft = { id?: string; key: string; title_ar: string; title_en: string; des
 const blank = (): Draft => ({ key: "", title_ar: "", title_en: "", desc_ar: "", desc_en: "", emoji: "🏭", gradient: GRADIENTS[0], is_active: true });
 type Filter = "all" | "active" | "hidden" | "system" | "custom";
 
-export function DepartmentsManager() {
+export function DepartmentsManager({ onOpenPerms }: { onOpenPerms?: () => void }) {
   const { departments, reload } = useDepartments();
   const [counts, setCounts] = useState<Record<string, Counts>>({});
   const [q, setQ] = useState("");
@@ -242,7 +242,7 @@ export function DepartmentsManager() {
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
                   {actions}
                   <div className="flex items-center gap-1">
-                    <Link to="/settings" search={{ tab: "perms" }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary hover:bg-primary/10"><ShieldCheck className="size-3.5" /> الصلاحيات</Link>
+                    <button type="button" onClick={() => onOpenPerms?.()} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary hover:bg-primary/10"><ShieldCheck className="size-3.5" /> الصلاحيات</button>
                     <Link to="/dept/$category" params={{ category: d.key }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-primary hover:bg-primary/10"><ExternalLink className="size-3.5" /> فتح</Link>
                   </div>
                 </div>
