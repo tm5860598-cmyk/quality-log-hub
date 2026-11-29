@@ -4,6 +4,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { X, Upload, Camera, Sparkles, AlertTriangle, Loader2, FileText } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { snapshotProduct, uploadSources } from "@/lib/product-history";
 
 type Ex = { id: string; name: string; code: string | null; ingredients: any[]; recipe: { steps: any[]; parameters: any }; spec: any };
 export type ImportFields = {
@@ -64,14 +65,19 @@ function build(r: Result, existing: Ex | null, mode: "replace" | "merge"): Impor
   };
 }
 
-export function RecipeImportDialog({ products, onClose, onApply }: {
-  products: Ex[]; onClose: () => void; onApply: (existing: Ex | null, fields: ImportFields) => void;
+export function RecipeImportDialog({ products, category, userId, onClose, onApply, onBatchSaved }: {
+  products: Ex[]; category: string; userId: string; onClose: () => void;
+  onApply: (existing: Ex | null, fields: ImportFields, files: File[]) => void; onBatchSaved: () => void;
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const [hint, setHint] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [res, setRes] = useState<Result | null>(null);
+  const [all, setAll] = useState<Result[] | null>(null);
+  const [picked, setPicked] = useState<Record<number, { on: boolean; target: string }>>({});
+  const [saving, setSaving] = useState(false);
+  const res: Result | null = all && all.length === 1 ? all[0] : null;
+  const setRes = (v: null) => { void v; setAll(null); };
   const [target, setTarget] = useState<string>("new");
   const [mode, setMode] = useState<"replace" | "merge">("replace");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -82,7 +88,7 @@ export function RecipeImportDialog({ products, onClose, onApply }: {
 
   async function analyze() {
     if (!files.length) return toast.error("اختر صورة أو ملف الوصفة أولًا");
-    setBusy(true); setRes(null);
+    setBusy(true); setAll(null);
     try {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
@@ -102,14 +108,43 @@ export function RecipeImportDialog({ products, onClose, onApply }: {
         body: JSON.stringify({ text, images, hint, products: products.map((p) => ({ id: p.id, name: p.name, code: p.code })) }),
       });
       if (!r.ok) throw new Error(r.status === 422 ? "لم أجد وصفة واضحة في هذا الملف" : r.status === 401 ? "انتهت الجلسة، سجّل الدخول من جديد" : `تعذّر تحليل الوصفة (${r.status})`);
-      const j = await r.json() as { recipe: Result };
-      setRes(j.recipe);
-      setTarget(j.recipe.matchProductId && products.some((p) => p.id === j.recipe.matchProductId) ? j.recipe.matchProductId : "new");
+      const j = await r.json() as { recipes: Result[] };
+      setAll(j.recipes);
+      const m = (x: Result) => (x.matchProductId && products.some((p) => p.id === x.matchProductId) ? x.matchProductId : "new");
+      setTarget(m(j.recipes[0]));
+      setPicked(Object.fromEntries(j.recipes.map((x, i) => [i, { on: true, target: m(x) }])));
     } catch (e: any) { toast.error(e?.message || "حدث خطأ"); }
     finally { setBusy(false); setMsg(""); }
   }
 
   const preview = res ? build(res, existing, mode) : null;
+
+  async function saveBatch() {
+    if (!all) return;
+    const rows = all.map((r, i) => ({ r, i, ...picked[i] })).filter((x) => x.on);
+    if (!rows.length) return toast.error("اختر وصفة واحدة على الأقل");
+    setSaving(true);
+    let ok = 0, fail = 0;
+    const sources = await uploadSources(files, userId);
+    for (const x of rows) {
+      const ex = x.target === "new" ? null : products.find((p) => p.id === x.target) ?? null;
+      const f = build(x.r, ex, mode);
+      const recipe = { ...f.recipe, ...(sources.length || (ex as any)?.recipe?.sources?.length ? { sources: [...((ex as any)?.recipe?.sources ?? []), ...sources] } : {}) };
+      const payload = { ...f, recipe: recipe as never, ingredients: f.ingredients as never, spec: f.spec as never };
+      let error;
+      if (ex) {
+        await snapshotProduct(ex.id, userId, "قبل استيراد وصفة");
+        ({ error } = await supabase.from("products").update(payload).eq("id", ex.id));
+      } else {
+        if (!payload.name.trim()) { fail++; continue; }
+        ({ error } = await supabase.from("products").insert({ ...payload, category, created_by: userId }));
+      }
+      if (error) fail++; else ok++;
+    }
+    setSaving(false);
+    if (ok) toast.success(`تم حفظ ${ok} وصفة${fail ? ` وتعذّر ${fail}` : ""}`); else toast.error("تعذّر حفظ الوصفات");
+    if (ok) onBatchSaved();
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3" dir="rtl">
@@ -120,7 +155,7 @@ export function RecipeImportDialog({ products, onClose, onApply }: {
           <button onClick={onClose} disabled={busy} className="rounded-md p-1 hover:bg-white/20" aria-label="إغلاق"><X className="size-5" /></button>
         </div>
         <div className="space-y-4 p-5">
-          {!res && (
+          {!all && (
             <>
               <p className="text-sm text-slate-600">ارفع لقطة شاشة أو صورة أو PDF أو Word أو Excel للوصفة، وسيقرأها النظام ويعرضها لك للمراجعة قبل أي حفظ.</p>
               <div className="flex flex-wrap gap-2">
@@ -143,6 +178,32 @@ export function RecipeImportDialog({ products, onClose, onApply }: {
               <Button onClick={analyze} disabled={busy || !files.length} className="w-full">
                 {busy ? <><Loader2 className="size-4 animate-spin" /> {msg || "جارٍ التحليل…"}</> : <><Sparkles className="size-4" /> قراءة الوصفة</>}
               </Button>
+            </>
+          )}
+          {all && all.length > 1 && (
+            <>
+              <p className="text-sm text-slate-600">وجدت <b>{all.length}</b> وصفات في الملف. اختر ما تريد حفظه ولأي كارت:</p>
+              <div className="space-y-2">
+                {all.map((r, i) => (
+                  <div key={i} className="space-y-1.5 rounded-xl border p-3 text-sm">
+                    <label className="flex items-center gap-2 font-bold"><input type="checkbox" checked={!!picked[i]?.on} onChange={(e) => setPicked((p) => ({ ...p, [i]: { ...p[i], on: e.target.checked } }))} /><span dir="auto">{r.productName}</span></label>
+                    <div className="text-xs text-slate-600">{r.ingredients.length} خامة · {r.steps.length} خطوة{r.warnings?.length ? ` · ⚠️ ${r.warnings.length} ملاحظة` : ""}</div>
+                    <select value={picked[i]?.target ?? "new"} onChange={(e) => setPicked((p) => ({ ...p, [i]: { ...p[i], target: e.target.value } }))} className="w-full rounded-md border bg-white px-2 py-1.5">
+                      <option value="new">➕ منتج جديد</option>
+                      {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-4 text-sm">
+                <label className="flex items-center gap-1.5"><input type="radio" checked={mode === "replace"} onChange={() => setMode("replace")} /> استبدال الموجود</label>
+                <label className="flex items-center gap-1.5"><input type="radio" checked={mode === "merge"} onChange={() => setMode("merge")} /> دمج</label>
+              </div>
+              <p className="text-xs text-slate-500">تُحفظ نسخة سابقة تلقائيًا لكل منتج موجود قبل تعديله، ويمكنك الاسترجاع من سجل النسخ.</p>
+              <div className="flex gap-2">
+                <Button className="flex-1" disabled={saving} onClick={saveBatch}>{saving ? <><Loader2 className="size-4 animate-spin" /> جارٍ الحفظ…</> : "حفظ المحدد"}</Button>
+                <Button variant="outline" disabled={saving} onClick={() => setAll(null)}>رجوع</Button>
+              </div>
             </>
           )}
           {res && preview && (
@@ -174,7 +235,7 @@ export function RecipeImportDialog({ products, onClose, onApply }: {
               )}
               <p className="text-xs text-slate-500">ستفتح الوصفة في نموذج المنتج لتراجعها وتعدّلها، ولن يُحفظ شيء قبل ضغطك على «حفظ».</p>
               <div className="flex gap-2">
-                <Button className="flex-1" onClick={() => onApply(existing, preview)}>مراجعة وحفظ</Button>
+                <Button className="flex-1" onClick={() => onApply(existing, preview, files)}>مراجعة وحفظ</Button>
                 <Button variant="outline" onClick={() => setRes(null)}>رجوع</Button>
               </div>
             </>
