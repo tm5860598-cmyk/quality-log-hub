@@ -1,6 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { generateText } from "ai";
-import { z } from "zod";
 import { createLovableAiGatewayProvider } from "@/lib/ai-gateway.server";
 
 // Reads a recipe from a photo / screenshot / extracted file text and returns it as structured data.
@@ -10,48 +9,39 @@ const MAX_IMAGE_CHARS = 6_000_000; // ~4.5MB base64 per image
 const MAX_IMAGES = 4;
 
 const AR = "٠١٢٣٤٥٦٧٨٩";
-const str = z.preprocess((v) => (v == null || v === "" ? null : String(v)), z.string().nullable()).optional();
-const numish = z.preprocess((v) => {
-  if (v == null || v === "") return null;
-  const n = Number(String(v).replace(/[٠-٩]/g, (d) => String(AR.indexOf(d))).replace(/[,٬]/g, "").replace(/٫/g, "."));
+const S = (v: unknown): string | null => (v == null || typeof v === "object" || String(v).trim() === "" || String(v).trim().toLowerCase() === "null" ? null : String(v).trim());
+const N = (v: unknown): number | null => {
+  if (v == null || v === "" || typeof v === "object") return null;
+  const n = Number(String(v).replace(/[٠-٩]/g, (d) => String(AR.indexOf(d))).replace(/[,٬\s]/g, "").replace(/٫/g, ".").replace(/[^0-9.\-]/g, ""));
   return Number.isFinite(n) ? n : null;
-}, z.number().nullable()).optional();
-const req = z.preprocess((v) => (v == null ? "" : String(v)), z.string());
-const recipeSchema = z.object({
-  productName: req,
-  code: str,
-  productType: str,
-  packageSize: str,
-  baseQuantity: numish,
-  baseUnit: str,
-  ingredients: z.array(z.object({
-    name: req,
-    amount: numish,
-    unit: str,
-    percentage: numish,
-    supplier: str,
-    code: str,
-  })),
-  steps: z.array(z.object({
-    description: req,
-    ingredientRef: str,
-    quantity: str,
-    stirSpeed: str,
-    stirTime: str,
-    temperature: str,
-    pressure: str,
-    notes: str,
-  })),
-  parameters: z.object({
-    pasteurizationTime: str, coolingTime: str, fillingPoint: str, specialInstructions: str,
-  }).nullish(),
-  spec: z.object({
-    ph: str, brix: str, viscosity: str, netWeight: str, shelfLife: str, storage: str, allergens: str,
-  }).nullish(),
-  matchProductId: z.string().nullish(),
-  warnings: z.array(z.string()).default([]),
-});
-const schema = z.object({ recipes: z.array(recipeSchema) });
+};
+const A = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+const O = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** Tolerant normalisation of whatever shape the model returned. Never throws. */
+function normalize(json: unknown) {
+  const root = O(json);
+  const list = Array.isArray(json) ? json : A(root.recipes).length ? A(root.recipes) : root.productName || root.ingredients ? [root] : [];
+  return list.map((raw) => {
+    const r = O(raw), p = O(r.parameters), sp = O(r.spec);
+    return {
+      productName: S(r.productName) ?? S(r.name) ?? "",
+      code: S(r.code), productType: S(r.productType), packageSize: S(r.packageSize),
+      baseQuantity: N(r.baseQuantity), baseUnit: S(r.baseUnit),
+      ingredients: A(r.ingredients).map((x) => O(x)).map((i) => ({
+        name: S(i.name) ?? "", amount: N(i.amount), unit: S(i.unit), percentage: N(i.percentage), supplier: S(i.supplier), code: S(i.code),
+      })).filter((i) => i.name),
+      steps: A(r.steps).map((x) => (typeof x === "string" ? { description: x } : O(x))).map((t: any) => ({
+        description: S(t.description) ?? "", ingredientRef: S(t.ingredientRef), quantity: S(t.quantity), stirSpeed: S(t.stirSpeed),
+        stirTime: S(t.stirTime), temperature: S(t.temperature), pressure: S(t.pressure), notes: S(t.notes),
+      })).filter((t) => t.description),
+      parameters: { pasteurizationTime: S(p.pasteurizationTime), coolingTime: S(p.coolingTime), fillingPoint: S(p.fillingPoint), specialInstructions: S(p.specialInstructions) },
+      spec: { ph: S(sp.ph), brix: S(sp.brix), viscosity: S(sp.viscosity), netWeight: S(sp.netWeight), shelfLife: S(sp.shelfLife), storage: S(sp.storage), allergens: S(sp.allergens) },
+      matchProductId: S(r.matchProductId),
+      warnings: A(r.warnings).map((w) => S(w)).filter((w): w is string => !!w),
+    };
+  });
+}
 
 const SHAPE = `أعد JSON صالحًا فقط (بدون أي شرح أو علامات markdown) بهذا الشكل بالضبط، والحقل غير المعروف يكون null:
 {"recipes":[{"productName":"","code":null,"productType":null,"packageSize":null,"baseQuantity":null,"baseUnit":null,
@@ -116,12 +106,7 @@ export const Route = createFileRoute("/api/recipe-import")({
           let json: unknown;
           try { json = JSON.parse(raw.slice(start, end + 1)); }
           catch { return new Response("تعذّر فهم رد الذكاء الاصطناعي، جرّب صورة أوضح", { status: 502 }); }
-          const parsed = schema.safeParse(json);
-          if (!parsed.success) {
-            console.error("recipe-import schema", parsed.error.issues.slice(0, 5));
-            return new Response("رد الذكاء الاصطناعي غير مكتمل، جرّب مرة أخرى", { status: 502 });
-          }
-          const recipes = parsed.data.recipes
+          const recipes = normalize(json)
             .filter((r) => r.ingredients.length || r.steps.length)
             .slice(0, 20);
           for (const r of recipes) if (r.matchProductId && !products.some((p) => p.id === r.matchProductId)) r.matchProductId = null;
