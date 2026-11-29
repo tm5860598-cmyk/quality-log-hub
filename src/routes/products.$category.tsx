@@ -12,12 +12,13 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import {
   ArrowRight, Plus, Search, Save, Trash2, Printer, Calculator, Package, X, Pencil,
-  Info, FlaskConical, ListOrdered, ImageIcon, ChevronUp, ChevronDown, QrCode, FileText, Upload, FileDown } from "lucide-react";
+  Info, FlaskConical, ListOrdered, ImageIcon, ChevronUp, ChevronDown, QrCode, FileText, Upload, FileDown, Sparkles } from "lucide-react";
 import { ProductImage } from "@/components/ProductImage";
 import { QrLabelDialog } from "@/components/QrLabelDialog";
 import { SopDialog } from "@/components/SopDialog";
 import { uploadProductImage } from "@/lib/product-media";
 import { PrintReport } from "@/components/PrintReport";
+import { RecipeImportDialog, type ImportFields } from "@/components/RecipeImportDialog";
 
 // ---------- Types ----------
 type Ingredient = {
@@ -141,6 +142,8 @@ function ProductsPage() {
   const [selected, setSelected] = useState<Product | null>(null);
   const [editing, setEditing] = useState<Product | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [prefill, setPrefill] = useState<ImportFields | null>(null);
 
   const canEdit = PRIVILEGED_ROLES.includes(userRole);
   const canDelete = userRole === "owner" || userRole === "admin";
@@ -195,7 +198,13 @@ function ProductsPage() {
 
   const openNew = () => { setEditing(null); setShowForm(true); };
   const openEdit = (p: Product) => { setEditing(p); setShowForm(true); };
-  const closeForm = () => { setShowForm(false); setEditing(null); };
+  const closeForm = () => { setShowForm(false); setEditing(null); setPrefill(null); };
+  const applyImport = (existing: Product | null, f: ImportFields) => {
+    setImportOpen(false);
+    setPrefill(f);
+    setEditing(existing ? ({ ...existing, ...f, name: existing.name, code: existing.code } as Product) : null);
+    setShowForm(true);
+  };
   const afterSave = () => { closeForm(); load(); };
 
   const del = async (p: Product) => {
@@ -224,6 +233,11 @@ function ProductsPage() {
             </div>
           </div>
           <div className="flex gap-2">
+            {canEdit && (
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                <Sparkles className="size-4" /> استيراد وصفة
+              </Button>
+            )}
             {canEdit && (
               <Button onClick={openNew} className={`bg-gradient-to-r ${meta.gradient} text-white`}>
                 <Plus className="size-4" /> إضافة منتج جديد
@@ -300,11 +314,17 @@ function ProductsPage() {
         </div>
       </div>
 
+      {importOpen && canEdit && (
+        <RecipeImportDialog products={products} onClose={() => setImportOpen(false)} onApply={(ex, f) => applyImport(ex as Product | null, f)} />
+      )}
+
       {showForm && canEdit && (
         <ProductForm
           category={category}
           userId={session.user.id}
           initial={editing}
+          prefill={prefill}
+          startTab={prefill ? "ingredients" : undefined}
           onClose={closeForm}
           onSaved={afterSave}
           gradient={meta.gradient}
@@ -590,31 +610,32 @@ function ParamCard({ label, value }: { label: string; value: string }) {
 type FormTab = "basic" | "spec" | "ingredients" | "recipe";
 
 function ProductForm({
-  category, userId, initial, onClose, onSaved, gradient,
+  category, userId, initial, prefill, startTab, onClose, onSaved, gradient,
 }: {
-  category: string; userId: string; initial: Product | null;
+  category: string; userId: string; initial: Product | null; prefill?: ImportFields | null; startTab?: FormTab;
   onClose: () => void; onSaved: () => void; gradient: string;
 }) {
-  const [tab, setTab] = useState<FormTab>("basic");
+  const seed = (initial ?? prefill ?? null) as Product | null;
+  const [tab, setTab] = useState<FormTab>(startTab ?? "basic");
 
   // Basic
-  const [name, setName] = useState(initial?.name ?? "");
-  const [code, setCode] = useState(initial?.code ?? "");
-  const [productType, setProductType] = useState(initial?.product_type ?? "");
-  const [packageSize, setPackageSize] = useState(initial?.package_size ?? "");
-  const [imageUrl, setImageUrl] = useState(initial?.image_url ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [baseQuantity, setBaseQuantity] = useState<number>(initial?.base_quantity ?? 1);
-  const [baseUnit, setBaseUnit] = useState<string>(initial?.base_unit ?? "كجم");
-  const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [name, setName] = useState(seed?.name ?? "");
+  const [code, setCode] = useState(seed?.code ?? "");
+  const [productType, setProductType] = useState(seed?.product_type ?? "");
+  const [packageSize, setPackageSize] = useState(seed?.package_size ?? "");
+  const [imageUrl, setImageUrl] = useState(seed?.image_url ?? "");
+  const [description, setDescription] = useState(seed?.description ?? "");
+  const [baseQuantity, setBaseQuantity] = useState<number>(seed?.base_quantity ?? 1);
+  const [baseUnit, setBaseUnit] = useState<string>(seed?.base_unit ?? "كجم");
+  const [notes, setNotes] = useState(seed?.notes ?? "");
 
   // Spec
-  const [spec, setSpec] = useState<Spec>(initial?.spec ?? {});
+  const [spec, setSpec] = useState<Spec>(seed?.spec ?? {});
   const setSpecField = (k: keyof Spec, v: string) => setSpec((s) => ({ ...s, [k]: v }));
 
   // Ingredients
   const [ingredients, setIngredients] = useState<Ingredient[]>(
-    initial?.ingredients?.length ? initial.ingredients : [{ name: "", amount: 0, unit: "كجم" }],
+    seed?.ingredients?.length ? seed.ingredients : [{ name: "", amount: 0, unit: "كجم" }],
   );
   const setIng = <K extends keyof Ingredient>(i: number, key: K, v: Ingredient[K]) =>
     setIngredients((prev) => prev.map((ing, idx) => idx === i ? { ...ing, [key]: v } : ing));
@@ -622,8 +643,8 @@ function ProductForm({
   const removeIng = (i: number) => setIngredients((p) => p.length > 1 ? p.filter((_, idx) => idx !== i) : p);
 
   // Recipe
-  const [steps, setSteps] = useState<RecipeStep[]>(initial?.recipe?.steps ?? []);
-  const [params, setParams] = useState<RecipeParams>(initial?.recipe?.parameters ?? {});
+  const [steps, setSteps] = useState<RecipeStep[]>(seed?.recipe?.steps ?? []);
+  const [params, setParams] = useState<RecipeParams>(seed?.recipe?.parameters ?? {});
   const setParamField = (k: keyof RecipeParams, v: string) => setParams((p) => ({ ...p, [k]: v }));
   const addStep = () => setSteps((p) => [...p, { order: p.length + 1, description: "" }]);
   const removeStep = (i: number) => setSteps((p) => p.filter((_, idx) => idx !== i).map((s, idx) => ({ ...s, order: idx + 1 })));
@@ -714,7 +735,7 @@ function ProductForm({
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className={`sticky top-0 z-10 flex items-center justify-between bg-gradient-to-r ${gradient} text-white px-5 py-3`}>
-          <h3 className="font-bold">{initial ? "تعديل المنتج" : "إضافة منتج جديد"}</h3>
+          <h3 className="font-bold">{initial ? "تعديل المنتج" : prefill ? "إضافة منتج من وصفة مستوردة" : "إضافة منتج جديد"}</h3>
           <button onClick={onClose} className="rounded-md p-1 hover:bg-white/20" aria-label="إغلاق">
             <X className="size-5" />
           </button>
