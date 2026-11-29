@@ -12,12 +12,16 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import {
   ArrowRight, Plus, Search, Save, Trash2, Printer, Calculator, Package, X, Pencil,
-  Info, FlaskConical, ListOrdered, ImageIcon, ChevronUp, ChevronDown, QrCode, FileText, Upload, FileDown } from "lucide-react";
+  Info, FlaskConical, ListOrdered, ImageIcon, ChevronUp, ChevronDown, QrCode, FileText, Upload, FileDown, Sparkles } from "lucide-react";
 import { ProductImage } from "@/components/ProductImage";
 import { QrLabelDialog } from "@/components/QrLabelDialog";
 import { SopDialog } from "@/components/SopDialog";
 import { uploadProductImage } from "@/lib/product-media";
 import { PrintReport } from "@/components/PrintReport";
+import { snapshotProduct, listVersions, uploadSources, type SourceFile, type VersionRow } from "@/lib/product-history";
+import { checkRecipe, suggestNames, toPercentages, batchCost } from "@/lib/recipe-checks";
+import { resolveImageUrl } from "@/lib/product-media";
+import { RecipeImportDialog, type ImportFields } from "@/components/RecipeImportDialog";
 
 // ---------- Types ----------
 type Ingredient = {
@@ -52,7 +56,7 @@ type RecipeParams = {
   filling_point?: string;
   special_instructions?: string;
 };
-type Recipe = { steps: RecipeStep[]; parameters: RecipeParams };
+type Recipe = { steps: RecipeStep[]; parameters: RecipeParams; sources?: SourceFile[] };
 
 type Spec = {
   ph?: string;
@@ -106,7 +110,7 @@ function normalizeProduct(p: Record<string, unknown>): Product {
   return {
     ...(p as unknown as Product),
     ingredients: ings,
-    recipe: { steps: Array.isArray(rec.steps) ? rec.steps : [], parameters: rec.parameters ?? {} },
+    recipe: { steps: Array.isArray(rec.steps) ? rec.steps : [], parameters: rec.parameters ?? {}, sources: Array.isArray(rec.sources) ? rec.sources : [] },
     spec: spec,
   };
 }
@@ -141,6 +145,10 @@ function ProductsPage() {
   const [selected, setSelected] = useState<Product | null>(null);
   const [editing, setEditing] = useState<Product | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [prefill, setPrefill] = useState<ImportFields | null>(null);
+  const [sourceFiles, setSourceFiles] = useState<File[]>([]);
+  const knownNames = useMemo(() => Array.from(new Set(products.flatMap((p) => p.ingredients.map((i) => i.name.trim())).filter(Boolean))), [products]);
 
   const canEdit = PRIVILEGED_ROLES.includes(userRole);
   const canDelete = userRole === "owner" || userRole === "admin";
@@ -195,7 +203,14 @@ function ProductsPage() {
 
   const openNew = () => { setEditing(null); setShowForm(true); };
   const openEdit = (p: Product) => { setEditing(p); setShowForm(true); };
-  const closeForm = () => { setShowForm(false); setEditing(null); };
+  const closeForm = () => { setShowForm(false); setEditing(null); setPrefill(null); setSourceFiles([]); };
+  const applyImport = (existing: Product | null, f: ImportFields, files: File[]) => {
+    setImportOpen(false);
+    setSourceFiles(files);
+    setPrefill(f);
+    setEditing(existing ? ({ ...existing, ...f, name: existing.name, code: existing.code } as Product) : null);
+    setShowForm(true);
+  };
   const afterSave = () => { closeForm(); load(); };
 
   const del = async (p: Product) => {
@@ -224,6 +239,11 @@ function ProductsPage() {
             </div>
           </div>
           <div className="flex gap-2">
+            {canEdit && (
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                <Sparkles className="size-4" /> استيراد وصفة
+              </Button>
+            )}
             {canEdit && (
               <Button onClick={openNew} className={`bg-gradient-to-r ${meta.gradient} text-white`}>
                 <Plus className="size-4" /> إضافة منتج جديد
@@ -286,6 +306,8 @@ function ProductsPage() {
                 product={selected}
                 canEdit={canEdit}
                 canDelete={canDelete}
+                userId={session.user.id}
+                onRefresh={load}
                 onEdit={() => openEdit(selected)}
                 onDelete={() => del(selected)}
                 gradient={meta.gradient}
@@ -300,11 +322,19 @@ function ProductsPage() {
         </div>
       </div>
 
+      {importOpen && canEdit && (
+        <RecipeImportDialog products={products} category={category} onClose={() => setImportOpen(false)} onApply={(ex, f, files) => applyImport(ex as Product | null, f, files)} userId={session.user.id} onBatchSaved={() => { setImportOpen(false); load(); }} />
+      )}
+
       {showForm && canEdit && (
         <ProductForm
           category={category}
           userId={session.user.id}
           initial={editing}
+          prefill={prefill}
+          startTab={prefill ? "ingredients" : undefined}
+          knownNames={knownNames}
+          sourceFiles={sourceFiles}
           onClose={closeForm}
           onSaved={afterSave}
           gradient={meta.gradient}
@@ -316,9 +346,9 @@ function ProductsPage() {
 
 // ---------- Detail view ----------
 function ProductDetail({
-  product, canEdit, canDelete, onEdit, onDelete, gradient, department,
+  product, canEdit, canDelete, onEdit, onDelete, gradient, department, userId, onRefresh,
 }: {
-  product: Product; canEdit: boolean; canDelete: boolean;
+  product: Product; canEdit: boolean; canDelete: boolean; userId: string; onRefresh: () => void;
   onEdit: () => void; onDelete: () => void; gradient: string; department: string;
 }) {
   const [qty, setQty] = useState<number>(product.base_quantity);
@@ -409,6 +439,7 @@ function ProductDetail({
         qty={qty}
       />
 
+      <SourcesAndHistory product={product} canEdit={canEdit} userId={userId} onRestored={onRefresh} />
       <div className="flex flex-wrap gap-1 print:hidden">
         <ViewTab active={view === "calc"} onClick={() => setView("calc")} icon={<Calculator className="size-4" />}>الخامات والحاسبة</ViewTab>
         <ViewTab active={view === "spec"} onClick={() => setView("spec")} icon={<FlaskConical className="size-4" />}>المواصفات القياسية</ViewTab>
@@ -590,31 +621,32 @@ function ParamCard({ label, value }: { label: string; value: string }) {
 type FormTab = "basic" | "spec" | "ingredients" | "recipe";
 
 function ProductForm({
-  category, userId, initial, onClose, onSaved, gradient,
+  category, userId, initial, prefill, startTab, knownNames, sourceFiles, onClose, onSaved, gradient,
 }: {
-  category: string; userId: string; initial: Product | null;
+  category: string; userId: string; initial: Product | null; prefill?: ImportFields | null; startTab?: FormTab; knownNames: string[]; sourceFiles?: File[];
   onClose: () => void; onSaved: () => void; gradient: string;
 }) {
-  const [tab, setTab] = useState<FormTab>("basic");
+  const seed = (initial ?? prefill ?? null) as Product | null;
+  const [tab, setTab] = useState<FormTab>(startTab ?? "basic");
 
   // Basic
-  const [name, setName] = useState(initial?.name ?? "");
-  const [code, setCode] = useState(initial?.code ?? "");
-  const [productType, setProductType] = useState(initial?.product_type ?? "");
-  const [packageSize, setPackageSize] = useState(initial?.package_size ?? "");
-  const [imageUrl, setImageUrl] = useState(initial?.image_url ?? "");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [baseQuantity, setBaseQuantity] = useState<number>(initial?.base_quantity ?? 1);
-  const [baseUnit, setBaseUnit] = useState<string>(initial?.base_unit ?? "كجم");
-  const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [name, setName] = useState(seed?.name ?? "");
+  const [code, setCode] = useState(seed?.code ?? "");
+  const [productType, setProductType] = useState(seed?.product_type ?? "");
+  const [packageSize, setPackageSize] = useState(seed?.package_size ?? "");
+  const [imageUrl, setImageUrl] = useState(seed?.image_url ?? "");
+  const [description, setDescription] = useState(seed?.description ?? "");
+  const [baseQuantity, setBaseQuantity] = useState<number>(seed?.base_quantity ?? 1);
+  const [baseUnit, setBaseUnit] = useState<string>(seed?.base_unit ?? "كجم");
+  const [notes, setNotes] = useState(seed?.notes ?? "");
 
   // Spec
-  const [spec, setSpec] = useState<Spec>(initial?.spec ?? {});
+  const [spec, setSpec] = useState<Spec>(seed?.spec ?? {});
   const setSpecField = (k: keyof Spec, v: string) => setSpec((s) => ({ ...s, [k]: v }));
 
   // Ingredients
   const [ingredients, setIngredients] = useState<Ingredient[]>(
-    initial?.ingredients?.length ? initial.ingredients : [{ name: "", amount: 0, unit: "كجم" }],
+    seed?.ingredients?.length ? seed.ingredients : [{ name: "", amount: 0, unit: "كجم" }],
   );
   const setIng = <K extends keyof Ingredient>(i: number, key: K, v: Ingredient[K]) =>
     setIngredients((prev) => prev.map((ing, idx) => idx === i ? { ...ing, [key]: v } : ing));
@@ -622,8 +654,8 @@ function ProductForm({
   const removeIng = (i: number) => setIngredients((p) => p.length > 1 ? p.filter((_, idx) => idx !== i) : p);
 
   // Recipe
-  const [steps, setSteps] = useState<RecipeStep[]>(initial?.recipe?.steps ?? []);
-  const [params, setParams] = useState<RecipeParams>(initial?.recipe?.parameters ?? {});
+  const [steps, setSteps] = useState<RecipeStep[]>(seed?.recipe?.steps ?? []);
+  const [params, setParams] = useState<RecipeParams>(seed?.recipe?.parameters ?? {});
   const setParamField = (k: keyof RecipeParams, v: string) => setParams((p) => ({ ...p, [k]: v }));
   const addStep = () => setSteps((p) => [...p, { order: p.length + 1, description: "" }]);
   const removeStep = (i: number) => setSteps((p) => p.filter((_, idx) => idx !== i).map((s, idx) => ({ ...s, order: idx + 1 })));
@@ -682,6 +714,8 @@ function ProductForm({
       .filter((s) => s.description);
 
     setSaving(true);
+    let sources: SourceFile[] = [...(initial?.recipe?.sources ?? [])];
+    if (sourceFiles?.length) sources = [...sources, ...(await uploadSources(sourceFiles, userId))];
     const payload = {
       category,
       name: name.trim(),
@@ -694,11 +728,12 @@ function ProductForm({
       base_unit: baseUnit.trim() || "كجم",
       ingredients: cleanedIngs as unknown as never,
       spec: cleanedSpec as unknown as never,
-      recipe: { steps: cleanedSteps, parameters: cleanedParams } as unknown as never,
+      recipe: { steps: cleanedSteps, parameters: cleanedParams, ...(sources.length ? { sources } : {}) } as unknown as never,
       notes: notes.trim() || null,
     };
     let error;
     if (initial) {
+      if (!(await snapshotProduct(initial.id, userId, prefill ? "قبل استيراد وصفة" : "قبل التعديل"))) toast.warning("تعذّر حفظ النسخة السابقة في السجل");
       ({ error } = await supabase.from("products").update(payload).eq("id", initial.id));
     } else {
       ({ error } = await supabase.from("products").insert({ ...payload, created_by: userId }));
@@ -714,7 +749,7 @@ function ProductForm({
       <div className="absolute inset-0 bg-black/50" onClick={onClose} />
       <div className="relative w-full max-w-4xl max-h-[92vh] overflow-y-auto rounded-2xl bg-white shadow-2xl">
         <div className={`sticky top-0 z-10 flex items-center justify-between bg-gradient-to-r ${gradient} text-white px-5 py-3`}>
-          <h3 className="font-bold">{initial ? "تعديل المنتج" : "إضافة منتج جديد"}</h3>
+          <h3 className="font-bold">{initial ? "تعديل المنتج" : prefill ? "إضافة منتج من وصفة مستوردة" : "إضافة منتج جديد"}</h3>
           <button onClick={onClose} className="rounded-md p-1 hover:bg-white/20" aria-label="إغلاق">
             <X className="size-5" />
           </button>
@@ -785,6 +820,12 @@ function ProductForm({
                   <Plus className="size-4" /> إضافة خامة
                 </Button>
               </div>
+              <datalist id="known-ings">{knownNames.map((n) => <option key={n} value={n} />)}</datalist>
+              <RecipeCheckPanel
+                ingredients={ingredients} steps={steps} baseQuantity={baseQuantity} baseUnit={baseUnit} knownNames={knownNames}
+                onRename={(idx, to) => setIng(idx, "name", to)}
+                onPercent={() => { const r = toPercentages(ingredients, baseQuantity, baseUnit); setIngredients(r.list); toast.success(r.skipped ? `تم الحساب، وتعذّر ${r.skipped} خامة لاختلاف الوحدة` : "تم حساب النسب المئوية"); }}
+              />
               <div className="space-y-3">
                 {ingredients.map((ing, i) => (
                   <div key={i} className="rounded-lg border bg-slate-50/60 p-3">
@@ -795,7 +836,7 @@ function ProductForm({
                       </button>
                     </div>
                     <div className="grid gap-2 md:grid-cols-3">
-                      <Field label="الاسم *"><Input value={ing.name} onChange={(e) => setIng(i, "name", e.target.value)} placeholder="سكر" /></Field>
+                      <Field label="الاسم *"><Input list="known-ings" value={ing.name} onChange={(e) => setIng(i, "name", e.target.value)} placeholder="سكر" /></Field>
                       <Field label="الكود"><Input value={ing.code ?? ""} onChange={(e) => setIng(i, "code", e.target.value)} placeholder="RM-001" /></Field>
                       <Field label="المورد"><Input value={ing.supplier ?? ""} onChange={(e) => setIng(i, "supplier", e.target.value)} /></Field>
                       <Field label="الكمية">
@@ -960,6 +1001,101 @@ function ImageUploadField({ value, onChange, userId }: { value: string; onChange
         )}
       </div>
       <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder="أو الصق رابط https://..." />
+    </div>
+  );
+}
+
+function RecipeCheckPanel({ ingredients, steps, baseQuantity, baseUnit, knownNames, onRename, onPercent }: {
+  ingredients: Ingredient[]; steps: RecipeStep[]; baseQuantity: number; baseUnit: string; knownNames: string[];
+  onRename: (index: number, to: string) => void; onPercent: () => void;
+}) {
+  const issues = useMemo(() => checkRecipe(ingredients, steps, baseQuantity, baseUnit), [ingredients, steps, baseQuantity, baseUnit]);
+  const sugg = useMemo(() => suggestNames(ingredients, knownNames), [ingredients, knownNames]);
+  const cost = useMemo(() => batchCost(ingredients), [ingredients]);
+  const tone = { error: "text-rose-700", warn: "text-amber-700", info: "text-slate-600" } as const;
+  const icon = { error: "⛔", warn: "⚠️", info: "ℹ️" } as const;
+  return (
+    <div className="mb-3 space-y-2 rounded-xl border bg-white p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-bold">فحص الوصفة</span>
+        <Button type="button" size="sm" variant="outline" onClick={onPercent}>حساب النسب % من الكميات</Button>
+      </div>
+      {issues.length === 0 ? <div className="text-emerald-700">✅ لا ملاحظات على الخامات والكميات.</div> : (
+        <ul className="space-y-0.5">{issues.map((x, i) => <li key={i} className={tone[x.level]}>{icon[x.level]} {x.text}</li>)}</ul>
+      )}
+      {sugg.length > 0 && (
+        <div className="space-y-1 border-t pt-2">
+          <div className="font-semibold text-slate-700">توحيد أسماء الخامات</div>
+          {sugg.map((x) => (
+            <div key={x.index} className="flex flex-wrap items-center gap-2">
+              <span>«{x.from}» تشبه الخامة الموجودة «{x.to}»</span>
+              <Button type="button" size="sm" variant="secondary" onClick={() => onRename(x.index, x.to)}>توحيد الاسم</Button>
+            </div>
+          ))}
+        </div>
+      )}
+      {cost.priced > 0 && (
+        <div className="border-t pt-2 text-slate-700">
+          تكلفة الدفعة (كمية × تكلفة الوحدة): <b>{cost.total.toLocaleString("ar-EG")}</b>
+          {cost.priced < cost.all && <span className="text-amber-700"> — محسوبة لـ {cost.priced} من {cost.all} خامة فقط (الباقي بدون تكلفة)</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SourcesAndHistory({ product, canEdit, userId, onRestored }: { product: Product; canEdit: boolean; userId: string; onRestored: () => void }) {
+  const [urls, setUrls] = useState<Array<{ name: string; url: string | null }>>([]);
+  const [hist, setHist] = useState<VersionRow[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const sources = product.recipe.sources ?? [];
+  useEffect(() => {
+    let live = true;
+    void Promise.all(sources.map(async (s) => ({ name: s.name, url: await resolveImageUrl(s.path) }))).then((r) => { if (live) setUrls(r); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product.id, sources.length]);
+  const toggle = async () => {
+    const o = !open; setOpen(o);
+    if (o && hist === null) { try { setHist(await listVersions(product.id)); } catch (e: any) { toast.error(e?.message || "تعذّر تحميل السجل"); setHist([]); } }
+  };
+  const restore = async (v: VersionRow) => {
+    if (!confirm(`استرجاع النسخة ${v.version}؟ ستُحفظ النسخة الحالية في السجل أولًا.`)) return;
+    setBusy(true);
+    try {
+      await snapshotProduct(product.id, userId, `قبل استرجاع النسخة ${v.version}`);
+      const { category: _c, ...rest } = v.snapshot ?? {};
+      void _c;
+      const { error } = await supabase.from("products").update(rest).eq("id", product.id);
+      if (error) throw error;
+      toast.success("تم استرجاع النسخة"); setHist(null); setOpen(false); onRestored();
+    } catch (e: any) { toast.error(e?.message || "تعذّر الاسترجاع"); }
+    finally { setBusy(false); }
+  };
+  if (!sources.length && !canEdit) return null;
+  return (
+    <div className="rounded-xl border bg-slate-50/60 p-3 text-sm print:hidden">
+      <div className="flex flex-wrap items-center gap-2">
+        {urls.length > 0 && <span className="font-semibold">المصدر الأصلي للوصفة:</span>}
+        {urls.map((u, i) => u.url && <a key={i} href={u.url} target="_blank" rel="noreferrer" className="rounded-md border bg-white px-2 py-0.5 text-indigo-700 hover:bg-indigo-50" dir="auto">{u.name}</a>)}
+        {canEdit && <button type="button" onClick={toggle} className="mr-auto rounded-md border bg-white px-2.5 py-1 font-semibold hover:bg-slate-50">{open ? "إخفاء سجل النسخ" : "سجل النسخ والاسترجاع"}</button>}
+      </div>
+      {open && (
+        <div className="mt-3 space-y-1.5">
+          {hist === null && <div className="text-slate-500">جارٍ التحميل…</div>}
+          {hist?.length === 0 && <div className="text-slate-500">لا توجد نسخ سابقة بعد. تُحفظ نسخة تلقائيًا قبل كل تعديل أو استيراد.</div>}
+          {hist?.map((v) => (
+            <div key={v.id} className="flex flex-wrap items-center gap-2 rounded-lg border bg-white px-3 py-1.5">
+              <b>نسخة {v.version}</b>
+              <span className="text-slate-500">{new Date(v.created_at).toLocaleString("ar-EG")}</span>
+              <span className="text-slate-600">{(v.snapshot?.ingredients?.length ?? 0)} خامة · {(v.snapshot?.recipe?.steps?.length ?? 0)} خطوة</span>
+              {v.change_note && <span className="text-xs text-slate-500">({v.change_note})</span>}
+              <Button type="button" size="sm" variant="outline" disabled={busy} className="mr-auto" onClick={() => restore(v)}>استرجاع</Button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
