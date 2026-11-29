@@ -94,7 +94,7 @@ function SettingsPage() {
         {tab === "theme" && <AppearanceSection />}
         {tab === "users" && isManager && <UsersSection callerRole={role} />}
         {tab === "perms" && isManager && <PermissionsSection callerRole={role} />}
-        {tab === "depts" && isOwner && <DepartmentsManager />}
+        {tab === "depts" && isOwner && <DepartmentsManager onOpenPerms={() => { setTab("perms"); window.scrollTo({ top: 0 }); }} />}
         {tab === "printing" && isManager && <ReportPrintingSection />}
       </div>
     </div>
