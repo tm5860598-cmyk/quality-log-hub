@@ -107,7 +107,10 @@ export function RecipeImportDialog({ products, category, userId, onClose, onAppl
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ text, images, hint, products: products.map((p) => ({ id: p.id, name: p.name, code: p.code })) }),
       });
-      if (!r.ok) throw new Error(r.status === 422 ? "لم أجد وصفة واضحة في هذا الملف" : r.status === 401 ? "انتهت الجلسة، سجّل الدخول من جديد" : `تعذّر تحليل الوصفة (${r.status})`);
+      if (!r.ok) {
+        const detail = (await r.text().catch(() => "")).slice(0, 220);
+        throw new Error(r.status === 422 ? "لم أجد وصفة واضحة في هذا الملف" : r.status === 401 ? "انتهت الجلسة، سجّل الدخول من جديد" : `تعذّر تحليل الوصفة (${r.status})${detail ? `: ${detail}` : ""}`);
+      }
       const j = await r.json() as { recipes: Result[] };
       setAll(j.recipes);
       const m = (x: Result) => (x.matchProductId && products.some((p) => p.id === x.matchProductId) ? x.matchProductId : "new");
