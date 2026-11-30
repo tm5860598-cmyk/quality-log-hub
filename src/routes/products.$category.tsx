@@ -18,6 +18,7 @@ import { QrLabelDialog } from "@/components/QrLabelDialog";
 import { SopDialog } from "@/components/SopDialog";
 import { uploadProductImage } from "@/lib/product-media";
 import { PrintReport } from "@/components/PrintReport";
+import { BatchPrintDialog, BatchPrintReport, type BatchConfig } from "@/components/BatchPrint";
 import { snapshotProduct, listVersions, uploadSources, type SourceFile, type VersionRow } from "@/lib/product-history";
 import { checkRecipe, suggestNames, toPercentages, batchCost } from "@/lib/recipe-checks";
 import { resolveImageUrl } from "@/lib/product-media";
@@ -148,6 +149,8 @@ function ProductsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [prefill, setPrefill] = useState<ImportFields | null>(null);
   const [sourceFiles, setSourceFiles] = useState<File[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batch, setBatch] = useState<{ cfg: BatchConfig; mode: "print" | "pdf"; restore: Product | null } | null>(null);
   const knownNames = useMemo(() => Array.from(new Set(products.flatMap((p) => p.ingredients.map((i) => i.name.trim())).filter(Boolean))), [products]);
 
   const canEdit = PRIVILEGED_ROLES.includes(userRole);
@@ -164,6 +167,25 @@ function ProductsPage() {
     setProducts((data ?? []).map((p) => normalizeProduct(p as Record<string, unknown>)));
   };
   useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [session, category]);
+
+  // Batch print: the single-product report must not be mounted (printing uses the first .print-root), so it is hidden meanwhile.
+  useEffect(() => {
+    if (!batch) return;
+    let alive = true;
+    void (async () => {
+      await new Promise((r) => setTimeout(r, 450)); // let the combined report mount and its logo load
+      if (!alive) return;
+      try {
+        if (batch.mode === "pdf") await savePdf(`منتجات-${meta?.label ?? category}`);
+        else await printReport();
+      } finally {
+        await new Promise((r) => setTimeout(r, 600));
+        if (alive) { setSelected(batch.restore); setBatch(null); }
+      }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [batch]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -238,7 +260,10 @@ function ProductsPage() {
               <p className="text-xs text-slate-500 mt-0.5">دورك الحالي: <span className="font-semibold">{userRole}</span> {canEdit ? "· يمكنك الإضافة والتعديل" : "· عرض فقط"}</p>
             </div>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={products.length === 0} onClick={() => setBatchOpen(true)}>
+              <Printer className="size-4" /> طباعة عدة منتجات
+            </Button>
             {canEdit && (
               <Button variant="outline" onClick={() => setImportOpen(true)}>
                 <Sparkles className="size-4" /> استيراد وصفة
@@ -321,6 +346,12 @@ function ProductsPage() {
           </section>
         </div>
       </div>
+
+      {batchOpen && (
+        <BatchPrintDialog products={products as never} onClose={() => setBatchOpen(false)}
+          onRun={(cfg, mode) => { setBatchOpen(false); const restore = selected; setSelected(null); setBatch({ cfg, mode, restore }); }} />
+      )}
+      {batch && <BatchPrintReport cfg={batch.cfg} department={meta.label} />}
 
       {importOpen && canEdit && (
         <RecipeImportDialog products={products} category={category} onClose={() => setImportOpen(false)} onApply={(ex, f, files) => applyImport(ex as Product | null, f, files)} userId={session.user.id} onBatchSaved={() => { setImportOpen(false); load(); }} />
