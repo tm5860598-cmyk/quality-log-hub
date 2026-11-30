@@ -782,6 +782,14 @@
   .print-datetime { font-size: 9pt; color: #475569 !important; margin-top: 2pt; }
 
 
+  .print-product { margin: 0 0 14pt; }
+  .print-product-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4pt 10pt;
+    margin: 0 0 5pt; padding: 4pt 8pt; border-inline-start: 3pt solid #4F46E5; background: #EEF2FF;
+    break-after: avoid; page-break-after: avoid; break-inside: avoid;
+  }
+  .print-product-head strong { font-size: 12pt; color: #1E1B4B !important; }
+  .print-product-head span { font-size: 9pt; color: #475569 !important; }
   .print-block { margin: 0 0 12pt; page-break-inside: auto; break-inside: auto; }
   .print-block-label { font-size: 9.5pt; font-weight: 700; margin-bottom: 3pt; }
   .print-source { font-size: 9pt; font-style: italic; }
