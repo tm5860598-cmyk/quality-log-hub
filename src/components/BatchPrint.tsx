@@ -17,7 +17,7 @@ export type BatchConfig = {
   pageBreak: boolean;
 };
 
-const SPEC_LABELS: Record<string, string> = {
+export const SPEC_LABELS: Record<string, string> = {
   ph: "pH", brix: "Brix", viscosity: "اللزوجة", net_weight: "الوزن الصافي", shelf_life: "مدة الصلاحية", storage: "التخزين", allergens: "مسببات الحساسية",
 };
 const fmt = (n: number) => (Number.isFinite(n) ? +n.toFixed(3) : 0).toLocaleString("ar-EG", { maximumFractionDigits: 3 });
