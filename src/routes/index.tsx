@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { UserAvatar } from "@/components/UserAvatar";
 import { DEFAULT_PROJECT_NAME, useProfilePrefs } from "@/lib/profile-prefs";
 import { printReport } from "@/lib/print-frame";
@@ -616,6 +616,8 @@ function Dashboard({
   const [loaded, setLoaded] = useState(false);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const [uploadPick, setUploadPick] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
@@ -871,7 +873,12 @@ function Dashboard({
               { icon: <FileText className="size-6" />, label: t("تقرير جديد", "New report"), tone: "text-sky-700 dark:text-sky-300 bg-sky-500/15", el: (c: string, ch: React.ReactNode) => <Link key="a1" to="/" search={{ view: "editor" as const }} className={c}>{ch}</Link> },
               { icon: <ShieldAlert className="size-6" />, label: t("حالة عدم مطابقة جديدة", "New NCR"), tone: "text-rose-700 dark:text-rose-300 bg-rose-500/15", el: (c: string, ch: React.ReactNode) => <Link key="a2" to="/ncr" className={c}>{ch}</Link> },
               { icon: <Sparkles className="size-6" />, label: t("اسأل المساعد", "Ask assistant"), tone: "text-violet-700 dark:text-violet-300 bg-violet-500/15", el: (c: string, ch: React.ReactNode) => <Link key="a3" to="/chat" className={c}>{ch}</Link> },
-              { icon: <Upload className="size-6" />, label: t("ارفع مستند", "Upload document"), tone: "text-teal-700 dark:text-teal-300 bg-teal-500/15", el: (c: string, ch: React.ReactNode) => <Link key="a4" to="/documents/$category" params={{ category: filter ?? visibleDepts[0]?.key ?? "quality-reports" }} className={c}>{ch}</Link> },
+              { icon: <Upload className="size-6" />, label: t("ارفع مستند", "Upload document"), tone: "text-teal-700 dark:text-teal-300 bg-teal-500/15", el: (c: string, ch: React.ReactNode) => (
+                <button key="a4" type="button" onClick={() => {
+                  if (visibleDepts.length === 1) void navigate({ to: "/documents/$category", params: { category: visibleDepts[0].key } });
+                  else setUploadPick(true);
+                }} className={c}>{ch}</button>
+              ) },
               { icon: <Mic className="size-6" />, label: t("حوّل ملف لصوت", "File to audio"), tone: "text-amber-700 dark:text-amber-300 bg-amber-500/15", el: (c: string, ch: React.ReactNode) => <Link key="a5" to="/convert" className={c}>{ch}</Link> },
             ].map((a) =>
               a.el(
@@ -884,6 +891,30 @@ function Dashboard({
             )}
           </div>
         </section>
+
+        {uploadPick && (
+          <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4" dir={lang === "ar" ? "rtl" : "ltr"}>
+            <div className="absolute inset-0 bg-black/50" onClick={() => setUploadPick(false)} />
+            <div className="relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-[var(--dash-border)] bg-card p-5 shadow-2xl sm:rounded-2xl">
+              <div className="mb-1 flex items-center justify-between">
+                <h3 className="font-extrabold">{t("ارفع مستند إلى أي قسم", "Upload a document to any department")}</h3>
+                <button type="button" onClick={() => setUploadPick(false)} className="rounded-md p-1 hover:bg-muted" aria-label={t("إغلاق", "Close")}><X className="size-5" /></button>
+              </div>
+              <p className="mb-3 text-xs text-[var(--dash-muted)]">{t("اختر القسم الذي سيُحفظ فيه المستند", "Choose where the document will be saved")}</p>
+              <div className="grid gap-2">
+                {visibleDepts.map((d) => (
+                  <button key={d.key} type="button"
+                    onClick={() => { setUploadPick(false); void navigate({ to: "/documents/$category", params: { category: d.key } }); }}
+                    className="flex items-center gap-3 rounded-2xl border border-[var(--dash-border)] bg-[var(--dash-card)] p-3 text-start transition hover:border-primary/40 hover:bg-[var(--dash-card-strong)]">
+                    <span className={`grid size-10 shrink-0 place-items-center rounded-xl bg-gradient-to-br ${d.gradient} text-xl text-white`}>{d.emoji}</span>
+                    <span className="min-w-0 flex-1 truncate font-bold">{lang === "ar" ? d.title_ar : d.title_en}</span>
+                    <span className="text-[var(--dash-muted)]">{lang === "ar" ? "←" : "→"}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ---------- Needs attention ---------- */}
         <section className="space-y-3">
