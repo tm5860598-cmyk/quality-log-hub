@@ -128,17 +128,27 @@ async function layout(source: HTMLElement, css: string, fonts: string): Promise<
     if (r.height > 0 && r.height <= 320) lines.push([Math.floor(r.top - top), Math.ceil(r.bottom - top)]);
   });
   // Headings keep company with what follows them: a break just under a heading moves up above it.
+  // This is a soft preference: many short sections in a row would otherwise chain the break all the way up the page.
+  const soft: Array<[number, number]> = [];
   root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, .md-card-head, .print-title-bar").forEach((el) => {
     const r = el.getBoundingClientRect();
-    if (r.height > 0) lines.push([Math.floor(r.top - top), Math.ceil(r.bottom - top) + 90]);
+    if (r.height > 0) soft.push([Math.floor(r.top - top), Math.ceil(r.bottom - top) + 90]);
   });
-  /** Moves a break up to the top of any text line it would cut through. */
-  const clearOfText = (y: number, min: number) => {
+  /** Moves a break up to the top of any block/line it would cut through. */
+  const clearOf = (y: number, min: number, sets: Array<Array<[number, number]>>) => {
     let out = y;
-    for (let again = true, guard = 0; again && guard < 50; guard++) {
+    for (let again = true, guard = 0; again && guard < 80; guard++) {
       again = false;
-      for (const [a, b] of lines) if (a < out - 1 && b > out + 1 && a > min) { out = a; again = true; }
+      for (const set of sets) for (const [a, b] of set) if (a < out - 1 && b > out + 1 && a > min) { out = a; again = true; }
     }
+    return out;
+  };
+  /** Best break near `target`: honours the soft heading rule unless that wastes most of the page. */
+  const clearOfText = (target: number, y0: number) => {
+    const min = y0 + 120;
+    let out = clearOf(target, min, [lines, soft]);
+    if (out - y0 < CONTENT_H * 0.55) out = clearOf(target, min, [lines]);
+    if (out - y0 < CONTENT_H * 0.3) out = clearOf(target, y0 + 20, [lines]); // never settle on a cut through a row
     return out;
   };
   const height = Math.ceil(root.getBoundingClientRect().height);
@@ -149,7 +159,7 @@ async function layout(source: HTMLElement, css: string, fonts: string): Promise<
     const limit = y0 + CONTENT_H;
     let best = -1;
     for (const c of sorted) { if (c <= limit && c > y0 + 160) best = c; else if (c > limit) break; }
-    y0 = clearOfText(best > 0 ? best : limit, y0 + 120);
+    y0 = clearOfText(best > 0 ? best : limit, y0);
     breaks.push(y0);
   }
   return { frame, doc, root, breaks, height };
