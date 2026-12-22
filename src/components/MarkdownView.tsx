@@ -110,14 +110,56 @@ function InfoTiles({ src }: { src: string }) {
   );
 }
 
+type BarRow = { label: string; raw: string; n: number };
+
+/** Models sometimes answer with a Chart.js-style JSON spec instead of `label: value` lines: read it as bars. */
+function rowsFromJson(src: string): { title?: string; rows: BarRow[] }[] | null {
+  const t = src.trim();
+  if (!/^[\[{]/.test(t)) return null;
+  let j: any;
+  try { j = JSON.parse(t); } catch { return null; }
+  const d = j?.data ?? j;
+  const labels: unknown[] = Array.isArray(d?.labels) ? d.labels : [];
+  const sets: any[] = Array.isArray(d?.datasets) ? d.datasets : [];
+  if (!labels.length || !sets.length) return null;
+  const out = sets.map((ds) => ({
+    title: sets.length > 1 && ds?.label ? String(ds.label) : undefined,
+    rows: labels.map((l, i) => {
+      const v = Array.isArray(ds?.data) ? ds.data[i] : undefined;
+      const n = Number(v);
+      return { label: String(l), raw: v == null ? "" : String(v), n: Number.isFinite(n) ? n : 0 };
+    }),
+  }));
+  return out.some((g) => g.rows.some((r) => r.raw !== "")) ? out : null;
+}
+
 function BarChart({ src }: { src: string }) {
-  const rows = src.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+  const fromJson = rowsFromJson(src);
+  if (fromJson) {
+    return (
+      <>
+        {fromJson.map((g, k) => (
+          <div key={k}>
+            {g.title && <div className="md-bar-title">{g.title}</div>}
+            <BarRows rows={g.rows} />
+          </div>
+        ))}
+      </>
+    );
+  }
+  const rows: BarRow[] = src.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
     const idx = l.lastIndexOf(":");
     const label = (idx > 0 ? l.slice(0, idx) : l).trim();
     const raw = idx > 0 ? l.slice(idx + 1).trim() : "";
     const n = parseFloat(raw.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/)?.[0] ?? "");
     return { label, raw, n: Number.isFinite(n) ? n : 0 };
   });
+  // Nothing that looks like `name: number`: show the text as code (left-to-right) instead of empty bars.
+  if (!rows.some((r) => /\d/.test(r.raw))) return <pre dir="ltr" className="md-code-fallback"><code>{src}</code></pre>;
+  return <BarRows rows={rows} />;
+}
+
+function BarRows({ rows }: { rows: BarRow[] }) {
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.n)));
   return (
     <div className="md-bars" role="img" aria-label="رسم بياني">
