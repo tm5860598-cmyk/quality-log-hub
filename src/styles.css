@@ -571,7 +571,8 @@
   border-radius: 0.6rem;
   background: color-mix(in oklab, var(--muted) 85%, transparent);
 }
-.md-body pre code { background: transparent; padding: 0; }
+.md-body pre code { background: transparent; padding: 0; direction: ltr; unicode-bidi: plaintext; }
+.md-bar-title { font-weight: 700; font-size: 0.85rem; margin: 0.5rem 0 0.2rem; }
 .md-body > :first-child { margin-top: 0; }
 .md-body > :last-child { margin-bottom: 0; }
 
